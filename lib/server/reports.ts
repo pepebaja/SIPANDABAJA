@@ -13,19 +13,20 @@ import { loadCashEntries } from "./cash-data";
 import { actionLabel, auditSummary, tableLabel } from "@/lib/audit-labels";
 import { fmtDate, fmtDateTime } from "@/lib/date";
 import { findReport, type Report } from "@/lib/report-types";
+import { EMPTY_REPORT_FILTER, describeReportFilter, hasReportFilter, matchesReportFilter, type ReportFilter } from "@/lib/report-filter";
 
 const m = (v: unknown) => parseRupiah(v) ?? "0.00";
 const sum = (xs: string[]) => fromCents(xs.reduce((a, x) => a + toCents(x), 0n));
 const RUP_TYPES: Record<string, string> = { barang: "Barang", konstruksi: "Konstruksi", konsultansi: "Konsultansi", jasa_lainnya: "Jasa lainnya" };
-type Ctx = { sb: SupabaseClient; ctx: ActiveContext | null; session: Session };
+type Ctx = { sb: SupabaseClient; ctx: ActiveContext | null; session: Session; filter?: ReportFilter };
 
 const entryLabel = (e: any) => `${e.subactivities?.code ?? ""} / ${e.expenditure_accounts?.code ?? ""}: ${e.description}`;
 const loadEntryRows = (sb: SupabaseClient, vid: string) => fetchAll<any>((f, t) =>
-  sb.from("budget_entries").select("id, entry_key, description, amount, subactivities(code, name), expenditure_accounts(code, name), funding_sources(code)").eq("budget_version_id", vid).order("entry_key").range(f, t));
+  sb.from("budget_entries").select("id, entry_key, description, amount, subactivity_id, funding_source_id, pptk_id, subactivities(code, name, activity_id, activities(program_id)), expenditure_accounts(code, name), funding_sources(code), pptk:officials!pptk_id(name)").eq("budget_version_id", vid).order("entry_key").range(f, t));
 
 export type BuildResult = { report: Report } | { error: string };
 
-export async function buildReport(slug: string, { sb, ctx, session }: Ctx): Promise<BuildResult> {
+export async function buildReport(slug: string, { sb, ctx, session, filter = EMPTY_REPORT_FILTER }: Ctx): Promise<BuildResult> {
   const meta = findReport(slug);
   if (!meta) return { error: "Laporan tidak ditemukan." };
   if (meta.permission && !can(session.roles, meta.permission)) return { error: "Anda tidak berwenang membuka laporan ini." };
@@ -36,20 +37,28 @@ export async function buildReport(slug: string, { sb, ctx, session }: Ctx): Prom
   try {
     switch (slug) {
       case "anggaran-realisasi": {
-        const [entries, real] = await Promise.all([loadEntryRows(sb, vid!), loadRealization(sb, vid!)]);
+        const [all, real] = await Promise.all([loadEntryRows(sb, vid!), loadRealization(sb, vid!)]);
+        const entries = hasReportFilter(filter) ? all.filter((e) => matchesReportFilter(e, filter)) : all;
         const by = new Map(real.map((r) => [r.entryId, r]));
-        const rows = entries.map((e, i) => {
-          const r = by.get(e.id) ?? { pagu: m(e.amount), verified: "0.00", unverified: "0.00", txCount: 0, unverifiedCount: 0 }, d = derive(r);
-          return { no: i + 1, sub: e.subactivities?.code ?? "", rek: e.expenditure_accounts?.code ?? "", uraian: e.description, dana: e.funding_sources?.code ?? "", pagu: d.pagu, real: d.verified, belum: d.unverified, sisa: d.remaining, pct: d.percent };
-        });
-        const t = totals(real);
-        return { report: { ...base, columns: [
+        const lines = entries.map((e) => by.get(e.id) ?? { entryId: e.id, pagu: m(e.amount), verified: "0.00", unverified: "0.00", txCount: 0, unverifiedCount: 0 });
+        const rows = entries.map((e, i) => { const d = derive(lines[i]!);
+          return { no: i + 1, sub: e.subactivities?.code ?? "", rek: e.expenditure_accounts?.code ?? "", uraian: e.description, dana: e.funding_sources?.code ?? "", pptk: e.pptk?.name ?? "-", pagu: d.pagu, real: d.verified, belum: d.unverified, sisa: d.remaining, pct: d.percent }; });
+        const t = totals(lines);
+        let sub2 = base.subtitle;
+        if (hasReportFilter(filter)) {
+          const one = async (table: string, id: string, cols = "code, name") => id ? (await sb.from(table).select(cols).eq("id", id).maybeSingle()).data as any : null;
+          const [pg, kg, sk, fd, pp] = await Promise.all([one("programs", filter.program), one("activities", filter.kegiatan), one("subactivities", filter.sub), one("funding_sources", filter.dana), filter.pptk && filter.pptk !== "kosong" ? one("officials", filter.pptk, "name") : null]);
+          const lab = (r: any) => (r ? `${r.code} ${r.name}` : undefined);
+          const parts = describeReportFilter(filter, { program: lab(pg), kegiatan: lab(kg), sub: lab(sk), dana: lab(fd), pptk: pp?.name });
+          sub2 = [base.subtitle, `Filter: ${parts.join("; ")}`].filter(Boolean).join(" · ");
+        }
+        return { report: { ...base, subtitle: sub2, columns: [
           { key: "no", label: "No", kind: "int", align: "center", width: 6 }, { key: "sub", label: "Subkegiatan", width: 16 }, { key: "rek", label: "Rekening", width: 18 },
-          { key: "uraian", label: "Uraian", width: 44 }, { key: "dana", label: "Sumber dana", width: 14 }, { key: "pagu", label: "Pagu", kind: "money", width: 18 },
+          { key: "uraian", label: "Uraian", width: 44 }, { key: "dana", label: "Sumber dana", width: 14 }, { key: "pptk", label: "PPTK", width: 22 }, { key: "pagu", label: "Pagu", kind: "money", width: 18 },
           { key: "real", label: "Realisasi diakui (sudah SPM/SP2D)", kind: "money", width: 20 }, { key: "belum", label: "belum_spm_sp2d", kind: "money", width: 18 },
           { key: "sisa", label: "Sisa pagu", kind: "money", width: 18 }, { key: "pct", label: "%", kind: "percent", align: "right", width: 10 }],
           rows, totals: { uraian: "TOTAL", pagu: t.pagu, real: t.verified, belum: t.unverified, sisa: t.remaining, pct: t.percent },
-          notes: ["Realisasi, sisa, dan persentase dihitung dari transaksi yang sudah memiliki tanggal SPM/SP2D; transaksi belum_spm_sp2d tercatat terpisah.", "Nilai kontrak/SP tidak dihitung sebagai realisasi.", ...(t.unverifiedCount ? [`${t.unverifiedCount} transaksi belum diverifikasi tidak ikut dihitung sebagai realisasi.`] : [])] } };
+          notes: ["Realisasi, sisa, dan persentase dihitung dari transaksi yang sudah memiliki tanggal SPM/SP2D; transaksi belum_spm_sp2d tercatat terpisah.", "Nilai kontrak/SP tidak dihitung sebagai realisasi.", ...(hasReportFilter(filter) ? ["Laporan ini disaring; total hanya mencakup rekening anggaran yang sesuai filter."] : []), ...(t.unverifiedCount ? [`${t.unverifiedCount} transaksi belum diverifikasi tidak ikut dihitung sebagai realisasi.`] : [])] } };
       }
       case "paket-pengadaan": {
         const [pk, ct, st] = await Promise.all([

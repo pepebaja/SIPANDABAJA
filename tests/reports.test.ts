@@ -34,3 +34,18 @@ describe("tanggal", () => {
   it("format dd/mm/yyyy", () => { expect(fmtDate("2026-10-09")).toBe("09/10/2026"); expect(fmtDate("2026-10-09T10:00:00Z")).toBe("09/10/2026"); expect(fmtDate(null)).toBe("-"); });
   it("todayIso berformat ISO", () => expect(todayIso()).toMatch(/^\d{4}-\d{2}-\d{2}$/));
 });
+
+import { matchesReportFilter, parseReportFilter, reportFilterQuery, TANPA_PPTK, EMPTY_REPORT_FILTER } from "@/lib/report-filter";
+describe("filter laporan anggaran-realisasi", () => {
+  const A = "11111111-1111-1111-1111-111111111111", B = "22222222-2222-2222-2222-222222222222", C = "33333333-3333-3333-3333-333333333333";
+  const e = { pptk_id: A, funding_source_id: B, subactivity_id: C, subactivities: { activity_id: B, activities: { program_id: A } } };
+  it("parameter tidak sah dibuang", () => { expect(parseReportFilter({ program: "x", pptk: "kosong", dana: B })).toEqual({ ...EMPTY_REPORT_FILTER, pptk: TANPA_PPTK, dana: B }); });
+  it("query hanya memuat yang terisi", () => { expect(reportFilterQuery(EMPTY_REPORT_FILTER)).toBe(""); expect(reportFilterQuery({ ...EMPTY_REPORT_FILTER, dana: B })).toBe(`?dana=${B}`); });
+  it("program/kegiatan/sub/dana/pptk menyaring", () => {
+    expect(matchesReportFilter(e, EMPTY_REPORT_FILTER)).toBe(true);
+    expect(matchesReportFilter(e, { ...EMPTY_REPORT_FILTER, program: A })).toBe(true); expect(matchesReportFilter(e, { ...EMPTY_REPORT_FILTER, program: B })).toBe(false);
+    expect(matchesReportFilter(e, { ...EMPTY_REPORT_FILTER, kegiatan: B })).toBe(true); expect(matchesReportFilter(e, { ...EMPTY_REPORT_FILTER, sub: C })).toBe(true);
+    expect(matchesReportFilter(e, { ...EMPTY_REPORT_FILTER, dana: A })).toBe(false); expect(matchesReportFilter(e, { ...EMPTY_REPORT_FILTER, pptk: A })).toBe(true);
+    expect(matchesReportFilter(e, { ...EMPTY_REPORT_FILTER, pptk: TANPA_PPTK })).toBe(false); expect(matchesReportFilter({ ...e, pptk_id: null }, { ...EMPTY_REPORT_FILTER, pptk: TANPA_PPTK })).toBe(true);
+  });
+});
