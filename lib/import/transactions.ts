@@ -1,5 +1,5 @@
 import { parseRupiah } from "./parse";
-import { parseDateCell } from "./dates";
+import { isBlankToken, parseDateCell } from "./dates";
 import { toCents } from "../money";
 import type { MatrixRow } from "./xlsx";
 import { BASIS_LABEL, paymentStatusOf, referenceDate, resolveVersion, type Basis, type PaymentStatus, type StageVersion } from "../stage-rule";
@@ -58,7 +58,7 @@ export type TxLookup = {
 };
 export type StagedTx = {
   row: number; version_id: string; stage_code: string; stage_name: string; entry_id: string; sub_id: string; acc_id: string; fund_id: string | null; entry_label: string;
-  rup_package_id: string | null; rup_code: string | null; method_id: string | null; method_name: string | null; proses: "pengadaan" | "non_pengadaan";
+  rup_package_id: string | null; rup_code: string | null; method_id: string | null; method_name: string | null; proses: "pengadaan" | "non_pengadaan"; description: string | null;
   transaction_date: string; payment_date: string | null; payment_number: string | null;
   ref_date: string; basis: Basis; payment_status: PaymentStatus; amount: string; notes: string | null;
 };
@@ -106,7 +106,7 @@ export function parseTxRows(rows: MatrixRow[], map: TxHeaderMap, lk: TxLookup): 
     // Satu pasangan Tanggal/No SPM-SP2D. Format lama (kolom SPM dan SP2D terpisah) tetap terbaca: SP2D diutamakan.
     const dateParts = [parseDateCell(at(r, "paytgl")), parseDateCell(at(r, "sp2dtgl")), parseDateCell(at(r, "spmtgl"))];
     if (dateParts.some((d) => d === null)) err("tanggal_spm_sp2d", `Tanggal tidak dapat dibaca: "${g("paytgl") || g("sp2dtgl") || g("spmtgl")}"`, "Gunakan format 15/03/2026");
-    const payDate = dateParts.find((d) => d) || null, payNo = (g("payno") || g("sp2dno") || g("spmno")) || null;
+    const payDate = dateParts.find((d) => d) || null, payNoRaw = g("payno") || g("sp2dno") || g("spmno"), payNo = isBlankToken(payNoRaw) ? null : payNoRaw;
     if (payDate && Number(payDate.slice(0, 4)) !== lk.year) err("tanggal_spm_sp2d", `Tanggal ${payDate} di luar tahun anggaran ${lk.year}`, "Realisasi dicatat pada tahun anggaran yang sama dengan tanggal SPM/SP2D");
     if (payNo && !payDate) warn("No SPM/SP2D terisi tetapi tanggalnya kosong; transaksi tetap berstatus belum_spm_sp2d (belum diakui) sampai tanggal SPM/SP2D diisi");
     if (lk.today) {
@@ -115,8 +115,9 @@ export function parseTxRows(rows: MatrixRow[], map: TxHeaderMap, lk: TxLookup): 
     }
     if (payNo && payNo.length > 100) err("no_spm_sp2d", "Nomor terlalu panjang (maks. 100 karakter)", "Periksa kolom nomor");
     if (g("catatan").length > 500) err("catatan", "Catatan lebih dari 500 karakter", "Persingkat catatan");
+    if (g("uraian").length > 300) err("uraian", "Uraian lebih dari 300 karakter", "Persingkat uraian");
     let method: TxMethod | null = null;
-    if (g("metode")) { method = matchMethod(g("metode"), lk.methods); if (!method) err("metode_pemilihan", `Metode pemilihan tidak dikenali: "${g("metode")}"`, `Pilihan: ${lk.methods.map((m) => m.name).join(", ")}`); }
+    if (g("metode") && !isBlankToken(g("metode"))) { method = matchMethod(g("metode"), lk.methods); if (!method) err("metode_pemilihan", `Metode pemilihan tidak dikenali: "${g("metode")}"`, `Pilihan: ${lk.methods.map((m) => m.name).join(", ")}`); }
 
     if (errors.length > before) continue;
     const ref = referenceDate({ transactionDate: tanggal, paymentDate: payDate });
@@ -126,9 +127,9 @@ export function parseTxRows(rows: MatrixRow[], map: TxHeaderMap, lk: TxLookup): 
     if (!ver) { err("tahapan", `Tidak ada tahapan anggaran yang berlaku pada ${ref.date} (${BASIS_LABEL[ref.basis].toLowerCase()})`, "Atur tanggal mulai berlaku tahapan di panel \"Aturan tahapan anggaran\" dan pastikan versi anggarannya sudah disiapkan"); continue; }
 
     const cands = entriesBy.get(`${ver.id}|${sub}|${acc}`) ?? []; let pick = cands;
-    const dana = codeOf(at(r, "dana")).toUpperCase(), ur = norm(g("uraian")), rupIn = codeOf(g("rup")).replace(/\.0+$/, "") || null;
-    if (pick.length > 1 && dana) pick = pick.filter((e) => e.fund.toUpperCase() === dana);
-    if (pick.length > 1 && ur) { const exact = pick.filter((e) => norm(e.desc) === ur); pick = exact.length ? exact : pick.filter((e) => norm(e.desc).includes(ur)); }
+    const dana = isBlankToken(g("dana")) ? "" : codeOf(at(r, "dana")).toUpperCase(), ur = norm(g("uraian")), rupIn = isBlankToken(g("rup")) ? null : (codeOf(g("rup")).replace(/\.0+$/, "") || null);
+    if (pick.length > 1 && dana) pick = pick.filter((e) => codeOf(e.fund).toUpperCase() === dana);
+    if (pick.length > 1 && ur) { const exact = pick.filter((e) => norm(e.desc) === ur), part = pick.filter((e) => norm(e.desc).includes(ur)); pick = exact.length ? exact : part.length ? part : pick; }   // uraian yang tidak cocok dengan uraian anggaran = uraian transaksi, bukan penolakan
     if (pick.length > 1 && rupIn) { const byRup = pick.filter((e) => lk.allocRupByEntry?.get(e.id)?.includes(rupIn)); if (byRup.length) pick = byRup; }   // kode RUP yang dialokasikan ke satu rekening saja
     if (!pick.length) { err("kode_rekening", `Subkegiatan ${sub} + rekening ${acc} tidak ada pada anggaran ${ver.stageName} (berlaku ${ref.date})`,
       cands.length ? "Sumber dana tidak cocok dengan rekening yang ada" : !lk.entries.some((e) => e.versionId === ver.id) ? `Anggaran tahapan ${ver.stageName} belum diimpor sama sekali. Impor anggaran tahapan ini lebih dulu (menu Impor anggaran)` : `Impor anggaran tahapan ${ver.stageName} lebih dulu, atau periksa tanggal SPM/SP2D dan kodenya`); continue; }
@@ -141,12 +142,14 @@ export function parseTxRows(rows: MatrixRow[], map: TxHeaderMap, lk: TxLookup): 
     if (!rupId) { const al = lk.allocRupByEntry?.get(entry.id); if (al?.length) warn(`Rekening ini dialokasikan ke RUP ${al.slice(0, 3).join(", ")}${al.length > 3 ? ", ..." : ""}; baris tanpa kode RUP dicatat sebagai non-pengadaan`); }
 
     // Identitas baris (dipakai juga database untuk mengenali baris yang sudah tercatat): rekening + tanggal + nilai + RUP; nomor SPM/SP2D menjadi pembeda.
-    const key = [ver.id, entry.id, tanggal, amount, rupId ?? "", payNo ?? ""].join("|"), dup = seen.get(key);
-    if (dup !== undefined) { err("nilai", `Baris identik dengan baris ${dup} (rekening, tanggal, nilai, RUP, dan nomor SPM/SP2D sama)`, "Bila memang dua transaksi, bedakan No SPM/SP2D-nya; bila salah salin, hapus salah satu"); continue; }
-    seen.set(key, r.n);
+    const desc = g("uraian").replace(/\s+/g, " ").trim(), description = desc && norm(desc) !== norm(entry.desc) ? desc : null, key = [ver.id, entry.id, tanggal, amount, rupId ?? "", payNo ?? "", norm(description ?? "")].join("|"), dup = seen.get(key);
+    if (dup !== undefined) warn(`Baris identik dengan baris ${dup} (rekening, tanggal, nilai, RUP, uraian, dan nomor SPM/SP2D sama): keduanya tetap dicatat sebagai dua transaksi. Bila salah salin, hapus salah satu baris sebelum menerapkan; bila memang dua pembelian, bedakan uraiannya agar mudah dibedakan.`);
+    else     if (dup === undefined) seen.set(key, r.n);
     valid.push({ row: r.n, version_id: ver.id, stage_code: ver.stageCode, stage_name: ver.stageName, entry_id: entry.id, sub_id: entry.subId, acc_id: entry.accId, fund_id: entry.fundId, entry_label: `${entry.sub} / ${entry.acc}: ${entry.desc}`,
       rup_package_id: rupId, rup_code: rupCode, method_id: method?.id ?? null, method_name: method?.name ?? null, proses: rupId || method ? "pengadaan" : "non_pengadaan",
-      transaction_date: tanggal, payment_date: payDate, payment_number: payNo, ref_date: ref.date, basis: ref.basis, payment_status: paymentStatusOf({ paymentDate: payDate }), amount, notes: g("catatan") || null });
+      transaction_date: tanggal, payment_date: payDate, payment_number: payNo, ref_date: ref.date, basis: ref.basis, payment_status: paymentStatusOf({ paymentDate: payDate }), amount, notes: g("catatan") || null, description });
   }
+  const noSpm = valid.filter((v) => !v.payment_date).length;
+  if (noSpm > 0) warnings.push({ row: 0, message: `${noSpm} baris belum bertanggal SPM/SP2D (kosong atau tanda "-"): tetap diterima dengan status belum_spm_sp2d, belum dihitung sebagai realisasi diakui, dan tahapannya sementara mengikuti tanggal transaksi. Isi tanggal SPM/SP2D lewat Daftar transaksi > Ubah atau unggah ulang berkas yang sudah dilengkapi.` });
   return { valid, errors, warnings, skipped };
 }

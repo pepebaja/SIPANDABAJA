@@ -12,7 +12,7 @@ export type Report = {
 export type ReportMeta = { slug: string; title: string; description: string; landscape: boolean; needsVersion: boolean; permission?: Permission };
 
 export const REPORTS: ReportMeta[] = [
-  { slug: "anggaran-realisasi", title: "Rekapitulasi Anggaran dan Realisasi", description: "Pagu, realisasi diakui (sudah SPM/SP2D), belum_spm_sp2d, sisa, dan persentase per rekening anggaran. Dapat difilter menurut Program, Kegiatan, Sub Kegiatan, Sumber Dana, dan PPTK.", landscape: true, needsVersion: true },
+  { slug: "anggaran-realisasi", title: "Rekapitulasi Anggaran dan Realisasi", description: "Pagu, realisasi diakui (sudah SPM/SP2D), belum_spm_sp2d, sisa, dan persentase per rekening anggaran.", landscape: true, needsVersion: true },
   { slug: "paket-pengadaan", title: "Daftar Paket Pengadaan", description: "Seluruh paket pengadaan beserta metode, pejabat, pagu, nilai kontrak/SP, dan status.", landscape: true, needsVersion: true },
   { slug: "paket-rup", title: "Daftar Paket RUP", description: "Paket RUP dengan pagu, total alokasi ke rekening, dan sisa yang belum dialokasikan.", landscape: true, needsVersion: true },
   { slug: "anggaran-kas", title: "Rencana Anggaran Kas", description: "Rencana kas per triwulan berhierarki Program > Kegiatan > Sub Kegiatan > Belanja, lengkap dengan subtotal.", landscape: true, needsVersion: true },
