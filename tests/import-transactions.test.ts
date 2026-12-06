@@ -95,9 +95,9 @@ describe("parseTxRows: pemeriksaan data", () => {
   });
   it("nilai minus dicatat sebagai koreksi (tetap minus)", () => expect(run([row({ ...base, tanggal_transaksi: "10/03/2026", nilai: "-250.000" })]).valid[0]?.amount).toBe("-250000.00"));
   it("nomor dokumen tidak lagi wajib", () => expect(run([row({ ...base, tanggal_transaksi: "10/03/2026" })]).errors).toEqual([]));
-  it("baris identik dalam satu file ditolak; dengan nomor SPM/SP2D berbeda dianggap dua transaksi", () => {
-    const same = run([row({ ...base, tanggal_transaksi: "10/03/2026" }), row({ ...base, tanggal_transaksi: "10/03/2026" })]); expect(same.valid).toHaveLength(1); expect(same.errors[0]?.message).toContain("baris 2");
-    const two = run([row({ ...base, tanggal_transaksi: "10/03/2026", no_spm_sp2d: "A" }), row({ ...base, tanggal_transaksi: "10/03/2026", no_spm_sp2d: "B" })]); expect(two.errors).toEqual([]); expect(two.valid).toHaveLength(2);
+  it("baris identik dalam satu file tetap dicatat dua kali dengan peringatan; nomor SPM/SP2D berbeda = dua transaksi tanpa peringatan", () => {
+    const same = run([row({ ...base, tanggal_transaksi: "10/03/2026" }), row({ ...base, tanggal_transaksi: "10/03/2026" })]); expect(same.valid).toHaveLength(2); expect(same.errors).toEqual([]); expect(same.warnings.find((w) => w.row === 3)?.message).toContain("baris 2");
+    const two = run([row({ ...base, tanggal_transaksi: "10/03/2026", no_spm_sp2d: "A" }), row({ ...base, tanggal_transaksi: "10/03/2026", no_spm_sp2d: "B" })]); expect(two.errors).toEqual([]); expect(two.valid).toHaveLength(2); expect(two.warnings.some((w) => w.message.includes("identik"))).toBe(false);
   });
   it("rekening ganda dipilah dengan sumber dana; bila tetap ambigu ditolak", () => {
     const l = lk({ entries: [entry("a", "vm", "DAU", "Belanja ATK"), entry("b", "vm", "DBHCHT", "Belanja ATK")] });
@@ -168,4 +168,56 @@ describe("ketahanan unggahan Excel", () => {
     expect(run([row({ ...base, tanggal_transaksi: T })], l).errors[0]!.hint).toMatch(/uraian/);
   });
   it("nilai format akuntansi (1.500.000) dibaca sebagai minus (koreksi)", () => expect(run([row({ ...base, tanggal_transaksi: T, nilai: "(1.500.000)" })]).valid[0]!.amount).toBe("-1500000.00"));
+});
+
+describe("baris tanpa tanggal SPM/SP2D tetap diterima", () => {
+  const ok = { tanggal_transaksi: "2026-03-10", ...base };
+  it("tanda strip, kosong, dan variasi lain = belum diakui, bukan galat", () => {
+    for (const blank of ["-", "–", " - ", "—", "0", "n/a", "belum ada", "", null, 0]) {
+      const r = run([row({ ...ok, tanggal_spm_sp2d: blank })]);
+      expect(r.errors, String(blank)).toEqual([]); expect(r.valid).toHaveLength(1); expect(r.valid[0]).toMatchObject({ payment_date: null, payment_status: "belum_spm_sp2d", stage_code: "MURNI" });
+    }
+  });
+  it("nol Excel (1899-12-30 / jam 00:00) dianggap kosong; tahapan sementara mengikuti tanggal transaksi", () => {
+    const r = run([row({ ...ok, tanggal_transaksi: "2026-10-01", tanggal_spm_sp2d: "1899-12-30" })]);
+    expect(r.errors).toEqual([]); expect(r.valid[0]).toMatchObject({ payment_date: null, stage_code: "PERUBAHAN", basis: "transaksi" });
+  });
+  it("No SPM/SP2D berisi strip dianggap kosong dan tanpa peringatan nomor tanpa tanggal", () => {
+    const r = run([row({ ...ok, tanggal_spm_sp2d: "-", no_spm_sp2d: "-" })]);
+    expect(r.valid[0]?.payment_number).toBeNull(); expect(r.warnings.some((w) => w.message.includes("tanggalnya kosong"))).toBe(false);
+  });
+  it("ringkasan peringatan menyebut jumlah baris belum bertanggal SPM/SP2D; tanggal salah ketik tetap galat", () => {
+    const r = run([row({ ...ok, tanggal_spm_sp2d: "-" }), row({ ...ok, tanggal_spm_sp2d: "10/03/2026", nilai: "2.000.000,00" })]);
+    expect(r.warnings.find((w) => w.row === 0)?.message).toMatch(/^1 baris belum bertanggal SPM\/SP2D/);
+    expect(run([row({ ...ok, tanggal_spm_sp2d: "31/02/2026" })]).errors[0]?.field).toBe("tanggal_spm_sp2d");
+  });
+  it("kode RUP dan sumber dana berisi strip dianggap kosong", () => {
+    const r = run([row({ ...ok, kode_rup: "-", kode_sumber_dana: "-", tanggal_spm_sp2d: "-" })]); expect(r.errors).toEqual([]); expect(r.valid[0]?.rup_code).toBeNull();
+  });
+});
+describe("uraian transaksi", () => {
+  const ok = { tanggal_transaksi: "2026-03-10", tanggal_spm_sp2d: "-", ...base };
+  it("dua baris identik tetapi uraian berbeda = dua transaksi tanpa peringatan; uraian sama = peringatan baris kembar (tetap dicatat)", () => {
+    const a = run([row({ ...ok, uraian: "Konsumsi rapat A" }), row({ ...ok, uraian: "Konsumsi rapat B" })]); expect(a.errors).toEqual([]); expect(a.valid.map((v) => v.description)).toEqual(["Konsumsi rapat A", "Konsumsi rapat B"]);
+    expect(a.warnings.some((w) => w.message.includes("identik"))).toBe(false);
+    const k = run([row({ ...ok, uraian: "Sama" }), row({ ...ok, uraian: "sama" })]); expect(k.errors).toEqual([]); expect(k.valid).toHaveLength(2); expect(k.warnings.some((w) => /identik/.test(w.message))).toBe(true);
+  });
+  it("uraian yang tidak cocok dengan uraian anggaran tidak menolak baris saat rekening ganda", () => {
+    const two = lk({ entries: [entry("em", "vm", "DAU", "Belanja ATK"), { ...entry("em2", "vm", "DAU", "Belanja Kertas"), subId: "sub1", accId: "acc1" }] });
+    const r = run([row({ ...ok, uraian: "SPPD 23 Jan" })], two); expect(r.errors[0]?.message).toMatch(/2 rekening/);    // tetap minta dibedakan, tetapi bukan "tidak ada pada anggaran"
+    expect(run([row({ ...ok, uraian: "belanja kertas" })], two).valid[0]).toMatchObject({ entry_id: "em2", description: null });
+  });
+  it("sumber dana ber-spasi (DBH CHT) cocok dengan isian yang tertulis DBHCHT atau berbaris baru", () => {
+    const l = lk({ entries: [entry("a", "vm", "DBH CHT"), entry("b", "vm", "PAD")] });
+    for (const d of ["DBHCHT", "DBH\nCHT", "dbh cht"]) expect(run([row({ ...ok, kode_sumber_dana: d })], l).valid[0]?.entry_id).toBe("a");
+  });
+});
+
+import { parseDateCell, isBlankToken } from "@/lib/import/dates";
+describe("sel tanggal kosong ala Excel", () => {
+  it("tanda kosong, nol, dan tanggal nol Excel = kosong; tanggal salah tetap tidak terbaca", () => {
+    for (const v of ["-", "–", "—", "n/a", "belum ada", "0", 0, "1899-12-30", "1900-01-00", "  ", null, undefined]) expect(parseDateCell(v), String(v)).toBe("");
+    expect(parseDateCell("31/02/2026")).toBeNull(); expect(parseDateCell("abc")).toBeNull(); expect(parseDateCell("15/03/2026")).toBe("2026-03-15");
+    expect(isBlankToken("-")).toBe(true); expect(isBlankToken("PAD")).toBe(false);
+  });
 });
